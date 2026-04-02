@@ -1,0 +1,197 @@
+name: numba-cuda Release Pipeline
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux-wheels:
+    name: Linux wheel py${{ matrix.python }} cuda${{ matrix.cuda }}
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: "3.9"
+            cuda: "11.8.0"
+            image: "nvidia/cuda:11.8.0-devel-ubuntu22.04"
+          - python: "3.9"
+            cuda: "12.2.2"
+            image: "nvidia/cuda:12.2.2-devel-ubuntu22.04"
+          - python: "3.10"
+            cuda: "11.8.0"
+            image: "nvidia/cuda:11.8.0-devel-ubuntu22.04"
+          - python: "3.10"
+            cuda: "12.2.2"
+            image: "nvidia/cuda:12.2.2-devel-ubuntu22.04"
+          - python: "3.11"
+            cuda: "11.8.0"
+            image: "nvidia/cuda:11.8.0-devel-ubuntu22.04"
+          - python: "3.11"
+            cuda: "12.2.2"
+            image: "nvidia/cuda:12.2.2-devel-ubuntu22.04"
+          - python: "3.12"
+            cuda: "11.8.0"
+            image: "nvidia/cuda:11.8.0-devel-ubuntu22.04"
+          - python: "3.12"
+            cuda: "12.2.2"
+            image: "nvidia/cuda:12.2.2-devel-ubuntu22.04"
+    container:
+      image: ${{ matrix.image }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install system packaging tools
+        run: |
+          apt-get update
+          apt-get install -y patchelf
+
+      - name: Install Python build tools
+        run: python -m pip install --upgrade pip build auditwheel
+
+      - name: Build wheel
+        run: python -m build --wheel
+
+      - name: Repair Linux wheel
+        run: |
+          python -m auditwheel repair dist/*.whl \
+            --plat manylinux2014_x86_64 \
+            --wheel-dir wheelhouse/
+
+      - name: Upload wheel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheel-linux-py${{ matrix.python }}-cuda${{ matrix.cuda }}
+          path: wheelhouse/*.whl
+
+  build-windows-wheels:
+    name: Windows wheel py${{ matrix.python }} cuda${{ matrix.cuda }}
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.10", "3.11", "3.12"]
+        cuda: ["11.8.0", "12.2.2"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install CUDA toolkit
+        uses: Jimver/cuda-toolkit@v0.2.29
+        with:
+          cuda: ${{ matrix.cuda }}
+          method: network
+          sub-packages: '["nvcc", "cudart"]'
+          log-file-suffix: windows-py${{ matrix.python }}-cuda${{ matrix.cuda }}.txt
+
+      - name: Install Python build tools
+        run: python -m pip install --upgrade pip build
+
+      - name: Build wheel
+        run: python -m build --wheel
+
+      - name: Stage Windows wheel
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path wheelhouse | Out-Null
+          Copy-Item dist\*.whl wheelhouse\
+
+      - name: Upload wheel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheel-windows-py${{ matrix.python }}-cuda${{ matrix.cuda }}
+          path: wheelhouse/*.whl
+
+  publish-pypi:
+    name: Publish PyPI wheels
+    needs: [build-linux-wheels, build-windows-wheels]
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Download wheel artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all-wheels
+          pattern: wheel-*
+          merge-multiple: true
+
+      - name: Publish to PyPI
+        env:
+          TWINE_USERNAME: __token__
+          TWINE_PASSWORD: ${{ secrets.PYPI_TOKEN }}
+        run: |
+          python -m pip install --upgrade pip twine
+          python -m twine upload all-wheels/*.whl
+
+  publish-conda:
+    name: Publish Conda package ${{ matrix.os }} cuda${{ matrix.cuda }}
+    needs: [build-linux-wheels, build-windows-wheels]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            cuda: "11.8.0"
+          - os: ubuntu-22.04
+            cuda: "12.2.2"
+          - os: windows-2022
+            cuda: "11.8.0"
+          - os: windows-2022
+            cuda: "12.2.2"
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+
+      - name: Install CUDA toolkit
+        if: runner.os == 'Windows'
+        uses: Jimver/cuda-toolkit@v0.2.29
+        with:
+          cuda: ${{ matrix.cuda }}
+          method: network
+          sub-packages: '["nvcc", "cudart"]'
+          log-file-suffix: conda-windows-cuda${{ matrix.cuda }}.txt
+
+      - name: Set up Conda
+        uses: conda-incubator/setup-miniconda@v3
+        with:
+          auto-activate-base: true
+          activate-environment: release
+          channel-priority: strict
+          channels: conda-forge,defaults
+          python-version: "3.9"
+
+      - name: Install Conda build tools
+        shell: bash -el {0}
+        run: conda install -y conda-build anaconda-client
+
+      - name: Build Conda package
+        shell: bash -el {0}
+        run: conda build conda-recipe
+
+      - name: Upload Conda package
+        shell: bash -el {0}
+        env:
+          ANACONDA_API_TOKEN: ${{ secrets.ANACONDA_TOKEN }}
+        run: anaconda upload --skip-existing "$(conda build conda-recipe --output)"

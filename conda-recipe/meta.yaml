@@ -1,0 +1,41 @@
+{% set version = "0.1.0" %}
+
+package:
+  name: numba-cuda
+  version: {{ version }}
+
+source:
+  path: ..
+
+build:
+  number: 0
+  script: "{{ PYTHON }} -m pip install . -vv --no-deps --no-build-isolation"
+
+requirements:
+  build:
+    - {{ compiler('cxx') }}
+    - {{ compiler('cuda') }}
+    - cmake >=3.26
+    - ninja
+  host:
+    - python >=3.9
+    - pip
+    - scikit-build-core >=0.10
+    - numba >=0.58
+    - numpy >=1.20
+  run:
+    - python >=3.9
+    - numba >=0.58
+    - numpy >=1.20
+
+test:
+  imports:
+    - numba_cuda
+  commands:
+    - python -c "import numba_cuda; assert numba_cuda.is_available(); print(numba_cuda.__version__)"
+  requires:
+    - pip
+
+about:
+  summary: CUDA backend for Numba - GPU computing from Python
+  license: BSD-2-Clause
